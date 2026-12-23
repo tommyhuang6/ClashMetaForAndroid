@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo 838d8fc00a736ab7dedc9842e85cb74dd7f44344
+fetch_mp mihomo f72ce0bef78e34e263a059c3fd905b74e13187ef
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -47,15 +47,21 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 
 只在现有 `type: fallback` 组内添加 `x-mpquic` 字典，填入原生 MP 参数（不含 `name`、`type`）。例如 `fallback-group: Auto` 指向自身，`relay-group` 指向第二个成员即链式优选，`path-mode: fallback`。保留原先的两个成员和测速设置。把专用 UDP 隧道列表放在字典的 `tunnels` 字段内，监听仅限回环地址，使用相同服务端。删除独立 MPQUIC 选项、旧 SOCKS 转接节点和仅该转接使用的顶层隧道；不要删除实际的手动链式节点。
 
-未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，首次握手顺序参考 Auto 最近的检测结果。会话建立后始终优先健康的直连路径，即使中转完成了首次握手。直连失效时由 QUIC 选择已验证的备用路径，直连恢复后回切；HTTP 204 的成功或失败不能直接改变主备角色。链式优选仍控制中转候选，沿用订阅的间隔、容差及手动选择。分组标签固定使用原名（例如 Auto），卡片沿用普通分组的选中项样式；健康检查选中项不代表已验证的传输路径。重复点选同一 Auto 不关闭现有连接。
+未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，首次握手顺序参考 Auto 最近的检测结果。默认情况下，会话建立后优先健康的直连路径，即使中转完成了首次握手。直连失效时由 QUIC 选择已验证的备用路径，直连恢复后回切；未启用延迟阈值时，HTTP 204 的结果不改变已建立会话的主备角色。链式优选仍控制中转候选，沿用订阅的间隔、容差及手动选择。分组标签固定使用原名（例如 Auto），卡片沿用普通分组的选中项样式；健康检查选中项不代表已验证的传输路径。重复点选同一 Auto 不关闭现有连接。
 
 预先配置匹配的服务端和私有证书文件；缺少凭据时原生加载会失败。要恢复普通 Auto，删除该组的 `x-mpquic` 并重新加载，或使用不支持该功能的原版内核。手动选择独立代理不等于在同一会话里迁移。
 
 ### 可选：上层选择组共享会话
 
-在 Auto 的同一个 `x-mpquic` 字典内添加 `selector-group: Oracle`（填写包含 Auto 的 select 组名）。选择 Auto 恢复直连优先，点直连优先用直连，点链式优选跟随其结果，点具体候选则优先验证对应路径。还可用 `manual-tunnels` 增加一条仅手选的路径，格式同 `tunnels`，其代理必须是该选择组支持 UDP 的单节点，目标必须是同一 MP 服务。原有的自动候选列表不变。省略这两个键即恢复仅 Auto 使用私有会话的方式。
+在 Auto 的同一个 `x-mpquic` 字典内添加 `selector-group: Oracle`（填写包含 Auto 的 select 组名）。选择 Auto 恢复自动选路（默认直连优先），点直连优先用直连，点链式优选跟随其结果，点具体候选则优先验证对应路径。还可用 `manual-tunnels` 增加一条仅手选的路径，格式同 `tunnels`，其代理必须是该选择组支持 UDP 的单节点，目标必须是同一 MP 服务。原有的自动候选列表不变。省略这两个键即恢复仅 Auto 使用私有会话的方式。
 
 在已映射成员间切换不会按组关闭现有连接；新路径验证失败时保留可用路径，选中项不一定是当前实际路径。其他分组、未映射的独立节点和普通内核保持原有切换方式。已有普通协议连接、应用重启和配置重载不属于会话迁移。
+
+### 可选：Auto 按直连二测延迟切换
+
+在 Auto 的 `x-mpquic` 中配置 `direct-delay-threshold: 300`，并在配置顶层开启 `unified-delay: true`。只使用直连节点对 Auto 测速地址成功复用连接的第二次请求延迟。高于 300ms 时优先使用已验证的自动中转，低于 300ms 时优先直连。等于阈值或测速失败不改变原偏好；切网后旧样本失效。Auto 显示当前传输分支，手动指定的路径不受阈值影响。
+
+复用现有手动和定时测速，不增加探测频率，也不修改 QUIC 原生故障检测。延迟在阈值上下波动可能引起反复切换。删除该键或设为 0 后重载即可恢复默认策略。
 
 ## 统一延迟与健康检查
 
