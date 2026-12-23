@@ -11,9 +11,9 @@ import com.github.kr328.clash.service.util.asSocketAddressText
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
@@ -141,7 +141,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
 
     // Only consider networks from the existing NOT_VPN request. Do not
     // request cellular connectivity or bind the application to a network.
-    private fun readyUnderlay(recovering: Boolean): Network? {
+    private fun readyUnderlay(recovering: Boolean, settling: Boolean): Network? {
         val ready = networkInfos.entries.filter { (network, info) ->
             val caps = connectivity.getNetworkCapabilities(network) ?: return@filter false
             info.isAvailable() && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
@@ -153,9 +153,22 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         if (Build.VERSION.SDK_INT >= 23) {
             val active = connectivity.activeNetwork
             if (ready.any { it.key == active }) return active
-            if (!recovering) {
-                val caps = connectivity.getNetworkCapabilities(active ?: return null) ?: return null
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+            val caps = active?.let { connectivity.getNetworkCapabilities(it) }
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                // Wi-Fi may already be validated while protected sockets still
+                // use cellular. Prefer the VPN's reported physical transport.
+                val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                val cell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                if (wifi != cell) {
+                    val transport = if (wifi) NetworkCapabilities.TRANSPORT_WIFI else NetworkCapabilities.TRANSPORT_CELLULAR
+                    ready.firstOrNull {
+                        connectivity.getNetworkCapabilities(it.key)?.hasTransport(transport) == true
+                    }?.let { return it.key }
+                }
+                // Give an ambiguous or stale VPN hint a short chance to settle.
+                if (settling && !recovering && (wifi != cell || ready.size > 1)) return null
+            } else if (!recovering) {
+                return null
             }
         }
         // When Android reports only the VPN, infer a candidate from the existing non-VPN list.
@@ -174,37 +187,53 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
     } && networkInfos.isEmpty()
 
     private suspend fun observeUnderlay(changes: Channel<Unit>) {
+        // The default can change while both physical networks remain available.
+        // Only wake the observer; never insert the VPN into the physical set.
+        val defaults = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { changes.trySend(Unit) }
+            override fun onLost(network: Network) { changes.trySend(Unit) }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                changes.trySend(Unit)
+            }
+        }
+        val watching = Build.VERSION.SDK_INT >= 24 && runCatching {
+            connectivity.registerDefaultNetworkCallback(defaults)
+        }.isSuccess
+        val backoff = longArrayOf(40, 100, 250, 600)
+        var retry = 0
         var previous: Network? = null
         var offline = false
         try {
-            changes.trySend(Unit) // No onAvailable callback if started in airplane mode.
-            for (event in changes) {
-                // Don't delay a confirmed total loss behind the handover debounce.
-                if (networkInfos.isNotEmpty()) delay(200)
+            while (true) {
+                // Sample immediately, including at startup in airplane mode.
+                val current = runCatching { readyUnderlay(offline, retry < 2) }.getOrNull()
                 if (networkInfos.isEmpty()) {
                     if (!offline && runCatching { noUnderlay() }.getOrDefault(false)) {
                         offline = true
                         Clash.notifyNetworkChanged(false)
                     }
-                    continue
+                } else if (current != null) {
+                    if (offline || (previous != null && current != previous)) Clash.notifyNetworkChanged()
+                    offline = false
+                    previous = current
                 }
-                // A default route is enough to resume. Native path validation still
-                // gates handover if Android's own connectivity probe is blocked.
-                val current = runCatching { readyUnderlay(offline) }.getOrNull()
-                if (current == null) {
-                    // Route installation can trail the last callback. Only poll
-                    // while resuming and while a physical network exists.
-                    if (offline) {
-                        delay(800)
-                        changes.trySend(Unit)
+
+                // Route installation can trail the last callback. A new event
+                // interrupts any retry, including the low-rate recovery check.
+                val pending = if (offline) networkInfos.isNotEmpty() else current == null || networkInfos.size > 1
+                if (pending && (retry < backoff.size || offline)) {
+                    val wait = backoff.getOrElse(retry) { 2_000L }
+                    if (withTimeoutOrNull(wait) { changes.receive() } == null) {
+                        if (retry < backoff.size) retry++
+                        continue
                     }
-                    continue
+                } else {
+                    changes.receive()
                 }
-                if (offline || (previous != null && current != previous)) Clash.notifyNetworkChanged()
-                offline = false
-                previous = current
+                retry = 0
             }
         } finally {
+            if (watching) runCatching { connectivity.unregisterNetworkCallback(defaults) }
             // The native core can outlive this service in the same process.
             if (offline) Clash.notifyNetworkChanged()
         }

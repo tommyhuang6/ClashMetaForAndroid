@@ -176,6 +176,10 @@ func PatchSelector(selector, name string) bool {
 	// Changing a path inside an MP session, or reselecting that same
 	// session, must not tear down its existing streams.
 	mp, _ := g.(mpquicFallback)
+	keep := false
+	if shared, ok := g.(interface{ SharesMPQUIC(string, string) bool }); ok {
+		keep = shared.SharesMPQUIC(g.Now(), name)
+	}
 	if target := proxies[name]; g.Type() == C.Selector && target != nil && target.Type() == C.Fallback && g.Now() == name {
 		mp, _ = target.Adapter().(mpquicFallback)
 	}
@@ -185,7 +189,7 @@ func PatchSelector(selector, name string) bool {
 
 	log.Infoln("Patch selector %s -> %s", selector, name)
 
-	if mp == nil || !mp.MPQUICEnabled() {
+	if !keep && (mp == nil || !mp.MPQUICEnabled()) {
 		closeConnByGroup(selector)
 	}
 
