@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo c1d7585446ec466f7eddad76a8e67de184318747
+fetch_mp mihomo e749fe90c1fbf8416c7f53146fa819368ee17999
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -50,6 +50,16 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 CA、客户端证书、私钥以及可选口令/面板令牌文件必须保存到实验版应用自身的 `files/clash/` 私有目录，配置使用相对路径。不要向公共订阅、仓库、APK 或日志写入私钥、口令和令牌。切回 Auto 后，新连接沿用原路由，不承诺将历史连接跨协议迁移。
 
 ## 主备与底层网络切换（可选）
+
+若要复用原有选择结果，只在同一内核中显式声明的 MP 节点上添加以下字段，不要把 MP 节点放进 Auto 或测速组：
+
+```yaml
+    path-mode: fallback
+    fallback-group: Auto
+    relay-group: Oracle链式优选
+```
+
+Auto 应为按「单个直连节点、上述 url-test 组」排序的 fallback 组。保留原来的默认选择和健康检查。用 `candidate-names` 精确列出链式成员的原名，顺序与 `candidates` 的本机 UDP 端口一一对应，而非按界面排序。MP 读取已有分组结果，只有验证通过的路径才能接管；失效时传输层可先行抢修。启用该联动且至少两个中转时，客户端空闲保活请求间隔为 1 秒，会增加少量空闲流量。两项组名都省略则不联动。旧版 SOCKS 测试进程不能直接读取原 APK 内部的分组状态。
 
 仅在实验客户端的 `type: mpquic` 节点中添加 `path-mode: fallback`。直连可用时优先直连，已验证的中转留作备用；省略此项仍维持原先的聚合模式。Mihomo 自带的 `type: fallback` 代理组不变，不会迁移既有普通连接。
 
