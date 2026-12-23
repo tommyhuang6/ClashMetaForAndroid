@@ -1,0 +1,10 @@
+go 1.26.0
+
+use (
+	./src/foss/golang
+	../.mp-sources/mihomo/adapter/outbound/mpquic
+)
+
+replace github.com/metacubex/mihomo => ../.mp-sources/mihomo
+
+replace github.com/qoke/mp-quic-go => ../.mp-sources/mp-quic-go

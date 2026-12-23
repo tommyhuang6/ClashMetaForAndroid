@@ -10,11 +10,12 @@ plugins {
 }
 
 val golangSource = file("src/main/golang/native")
+val mpQuic = providers.gradleProperty("withMpquic").orNull == "true"
 
 golang {
     sourceSets {
         create("alpha") {
-            tags.set(listOf("foss","with_gvisor","cmfa"))
+            tags.set(listOf("foss", "with_gvisor", "cmfa") + if (mpQuic) listOf("with_mpquic", "with_mpbbr") else emptyList())
             srcDir.set(file("src/foss/golang"))
         }
         create("meta") {
@@ -59,6 +60,13 @@ dependencies {
 afterEvaluate {
     tasks.withType(GolangBuildTask::class.java).forEach {
         it.inputs.dir(golangSource)
+        if (mpQuic && it.name.startsWith("externalGolangBuildAlpha")) {
+            val workspace = file("mpquic.work")
+            it.environment("GOWORK", workspace.absolutePath)
+            it.inputs.file(workspace)
+            it.inputs.file(file("mpquic.work.sum"))
+            it.inputs.files(rootProject.fileTree(".mp-sources"))
+        }
     }
 }
 
