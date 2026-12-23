@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo e749fe90c1fbf8416c7f53146fa819368ee17999
+fetch_mp mihomo 41f1268655486e087df4fc6447ae6151ac95c6d8
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -45,9 +45,15 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 
 ## 配置
 
-参见 `.mp-sources/mihomo/adapter/outbound/mpquic/README.md` 的**单内核**方式。实验版可在私有配置中声明 `type: mpquic`，无需本机 SOCKS 跳转；订阅中原有的 SOCKS5 测试节点不会被自动重写。将新节点只追加到原有手动选择组末尾，保留 Auto 和原先的默认项。双路径需指向同一实验服务端，指定的中转必须支持 UDP，不能经过原选择组造成回环。
+参见 `.mp-sources/mihomo/adapter/outbound/mpquic/README.md` 的**单内核**方式。实验版可在私有配置中声明 `type: mpquic`，无需本机 SOCKS 跳转；没有显式扩展的 SOCKS5 节点不变。将新节点只追加到原有手动选择组末尾，保留 Auto 和原先的默认项。双路径需指向同一实验服务端，指定的中转必须支持 UDP，不能经过原选择组造成回环。
 
 CA、客户端证书、私钥以及可选口令/面板令牌文件必须保存到实验版应用自身的 `files/clash/` 私有目录，配置使用相对路径。不要向公共订阅、仓库、APK 或日志写入私钥、口令和令牌。切回 Auto 后，新连接沿用原路由，不承诺将历史连接跨协议迁移。
+
+## 一份订阅兼容新旧内核（可选）
+
+保留一个顶层、指向回环地址的 SOCKS5 节点，并在该节点内加入 `x-mpquic` 字典。字典只放原生节点的参数（去掉 `name` 和 `type`），不要把凭据内容写入订阅。在新版私有目录预置所需证书、私钥和口令文件后才可加载含扩展的配置。没有原生支持的版本仍解析为 SOCKS5。MP 构建在解析时替换为同名原生节点，不合并外层 SOCKS 账号或拨号设置；扩展无效会拒绝加载，不静默回退。
+
+专用的 `tunnels` 可以嵌在扩展内，供新版单独加载；它只接受与路径一一对应的回环 UDP 监听，并须指向同一服务端 IP 和端口。与旧版顶层隧道错开监听端口。隧道在配置加载时注册，只有选择该节点并产生流量时才使用统一会话。Auto 保持首位，不要把该节点加入 Auto 或测速组。单独使用原生节点的方式也仍然可用。
 
 ## 主备与底层网络切换（可选）
 
