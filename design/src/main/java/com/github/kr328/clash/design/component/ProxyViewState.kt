@@ -41,9 +41,6 @@ class ProxyViewState(
 
             if (link == null) {
                 subtitle = proxy.type
-            } else if (link.mpquicPath != null) {
-                linkNow = null
-                subtitle = link.mpquicPath.orEmpty()
             } else {
                 if (linkNow !== link.now) {
                     linkNow = link.now

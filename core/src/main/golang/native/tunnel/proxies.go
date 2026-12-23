@@ -108,7 +108,7 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 		return nil
 	}
 
-	proxies := convertProxies(g.Proxies(), uiSubtitlePattern)
+	proxies := convertProxies(g.Proxies(), uiSubtitlePattern, healthCheckURL(g))
 	// 	proxies := collectProviders(g.Providers(), uiSubtitlePattern)
 
 	switch sortMode {
@@ -192,7 +192,45 @@ func PatchSelector(selector, name string) bool {
 	return true
 }
 
-func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Proxy {
+func healthCheckURL(g outboundgroup.ProxyGroup) string {
+	for _, pd := range g.Providers() {
+		if url := pd.HealthCheckURL(); url != "" {
+			return url
+		}
+	}
+	return ""
+}
+
+// Read existing samples only. A URL-test group can display the selected
+// member when both check the same endpoint. A fallback (including MPQUIC)
+// is a separate transport measurement and must never inherit that value.
+func displayDelay(p C.Proxy, preferred string) int {
+	if group, ok := p.Adapter().(*outboundgroup.URLTest); ok && preferred != "" && healthCheckURL(group) == preferred {
+		if member := group.Unwrap(nil, false); member != nil {
+			return int(member.LastDelayForTestUrl(preferred))
+		}
+	}
+
+	histories := p.ExtraDelayHistories()
+	if _, ok := histories[preferred]; preferred != "" && ok {
+		return int(p.LastDelayForTestUrl(preferred))
+	}
+	// Mixed provider groups may have no common URL. Use the newest record
+	// (including failure), not the first entry of a randomly ordered map.
+	var latest C.DelayHistory
+	for url, state := range histories {
+		if url == "" || len(state.History) == 0 {
+			continue
+		}
+		last := state.History[len(state.History)-1]
+		if last.Time.After(latest.Time) || (last.Time.Equal(latest.Time) && url < preferred) {
+			latest, preferred = last, url
+		}
+	}
+	return int(p.LastDelayForTestUrl(preferred))
+}
+
+func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp, preferred string) []*Proxy {
 	result := make([]*Proxy, 0, 128)
 
 	for _, p := range proxies {
@@ -210,13 +248,6 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 				}
 			}
 		}
-		testURL := "https://www.gstatic.com/generate_204"
-		for k := range p.ExtraDelayHistories() {
-			if len(k) > 0 {
-				testURL = k
-				break
-			}
-		}
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
 
 		result = append(result, &Proxy{
@@ -224,7 +255,7 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 			Title:    strings.TrimSpace(title),
 			Subtitle: strings.TrimSpace(subtitle),
 			Type:     p.Type().String(),
-			Delay:    int(p.LastDelayForTestUrl(testURL)),
+			Delay:    displayDelay(p, preferred),
 			IsGroup:  isGroup,
 		})
 	}
@@ -251,13 +282,6 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				}
 			}
 
-			testURL := "https://www.gstatic.com/generate_204"
-			for k := range px.ExtraDelayHistories() {
-				if len(k) > 0 {
-					testURL = k
-					break
-				}
-			}
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
 
 			result = append(result, &Proxy{
@@ -265,7 +289,7 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				Title:    strings.TrimSpace(title),
 				Subtitle: strings.TrimSpace(subtitle),
 				Type:     px.Type().String(),
-				Delay:    int(px.LastDelayForTestUrl(testURL)),
+				Delay:    displayDelay(px, p.HealthCheckURL()),
 				IsGroup:  isGroup,
 			})
 		}

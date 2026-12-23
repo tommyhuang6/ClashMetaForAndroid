@@ -3,7 +3,6 @@ package com.github.kr328.clash
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.ProxyGroup
-import com.github.kr328.clash.design.R as DesignR
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.util.withClash
@@ -12,7 +11,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 class ProxyActivity : BaseActivity<ProxyDesign>() {
@@ -32,43 +33,62 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
         setContentDesign(design)
 
-        fun updatePath(index: Int, group: ProxyGroup) {
-            val path = group.mpquicPath?.ifEmpty {
-                getString(DesignR.string.proxy_path_pending, group.mpquicPreferred ?: group.now)
-            }
-            if (states[index].mpquicPath != path) {
-                states[index].mpquicPath = path
-                design.setPathLabel(index, names[index], path)
-            }
-        }
+        // Page reads and manual probes are separate: refreshing a tab never tests a proxy.
+        val locks = List(names.size) { Mutex() }
+        val snapshots = arrayOfNulls<ProxyGroup>(names.size)
+        val indices = names.withIndex().associate { it.value to it.index }
 
-        // Only observe bound fallbacks while this screen is visible. Do not
-        // enqueue Reload or URL tests: a running manual test owns its spinner.
-        var observer: Job? = null
-        fun observePaths() {
-            if (!activityStarted || observer?.isActive == true || states.none { it.mpquicPath != null }) return
-            observer = launch {
-                while (isActive && states.any { it.mpquicPath != null }) {
-                    delay(2000)
-                    for ((index, state) in states.withIndex()) {
-                        val previous = state.mpquicPath ?: continue
-                        val group = withClash { queryProxyGroup(names[index], uiStore.proxySort) }
-                        val changed = state.now != group.now
-                        state.now = group.now
-                        updatePath(index, group)
-                        if (changed || previous != state.mpquicPath) design.requestRedrawVisible()
-                    }
+        suspend fun refresh(index: Int, force: Boolean = false) {
+            locks[index].withLock {
+                val group = reloadLock.withPermit {
+                    withClash { queryProxyGroup(names[index], uiStore.proxySort) }
+                }
+                val previous = snapshots[index]
+                val state = states[index]
+                val changed = state.now != group.now
+                state.now = group.now
+
+                // Binder's SliceProxyList delegates List but not structural equality.
+                if (force || previous == null || previous.type != group.type ||
+                    previous.proxies != group.proxies
+                ) {
+                    design.updateGroup(index, group.proxies, group.type == "Selector", state, unorderedStates)
+                    snapshots[index] = group.copy(proxies = group.proxies.toList())
+                } else if (changed) {
+                    design.requestRedrawVisible()
                 }
             }
         }
 
+        suspend fun refreshPage(index: Int) {
+            refresh(index)
+            // Keep the subtitles of linked automatic groups in step with their samples.
+            snapshots[index]?.proxies?.forEach { proxy ->
+                if (proxy.isGroup && (proxy.type == "Fallback" || proxy.type == "URLTest")) {
+                    indices[proxy.name]?.let { refresh(it) }
+                }
+            }
+        }
+
+        var observer: Job? = null
+        fun observeDelays() {
+            if (!activityStarted || names.isEmpty() || observer?.isActive == true) return
+            observer = launch {
+                while (isActive) {
+                    delay(2000)
+                    refreshPage(design.currentPage)
+                }
+            }
+        }
+
+        observeDelays()
         design.requests.send(ProxyDesign.Request.ReloadAll)
 
         while (isActive) {
             select<Unit> {
                 events.onReceive {
                     when (it) {
-                        Event.ActivityStart -> observePaths()
+                        Event.ActivityStart -> observeDelays()
                         Event.ActivityStop -> observer?.cancel()
                         Event.ProfileLoaded -> {
                             val newNames = withClash {
@@ -95,47 +115,30 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }
                         ProxyDesign.Request.ReloadAll -> {
                             names.indices.forEach { idx ->
-                                design.requests.trySend(ProxyDesign.Request.Reload(idx))
+                                launch { refresh(idx, force = true) }
                             }
                         }
                         is ProxyDesign.Request.Reload -> {
-                            launch {
-                                val group = reloadLock.withPermit {
-                                    withClash {
-                                        queryProxyGroup(names[it.index], uiStore.proxySort)
-                                    }
-                                }
-                                val state = states[it.index]
-
-                                state.now = group.now
-                                updatePath(it.index, group)
-                                if (state.mpquicPath != null) observePaths()
-
-                                design.updateGroup(
-                                    it.index,
-                                    group.proxies,
-                                    group.type == "Selector",
-                                    state,
-                                    unorderedStates
-                                )
-                            }
+                            launch { refreshPage(it.index) }
                         }
                         is ProxyDesign.Request.Select -> {
-                            withClash {
-                                patchSelector(names[it.index], it.name)
-
-                                states[it.index].now = it.name
+                            locks[it.index].withLock {
+                                if (withClash { patchSelector(names[it.index], it.name) }) {
+                                    states[it.index].now = it.name
+                                    design.requestRedrawVisible()
+                                }
                             }
-
-                            design.requestRedrawVisible()
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             launch {
-                                withClash {
-                                    healthCheck(names[it.index])
+                                try {
+                                    withClash { healthCheck(names[it.index]) }
+                                    refreshPage(it.index)
+                                    val current = design.currentPage
+                                    if (current != it.index) refreshPage(current)
+                                } finally {
+                                    design.finishUrlTest(it.index)
                                 }
-
-                                design.requests.send(ProxyDesign.Request.Reload(it.index))
                             }
                         }
                         is ProxyDesign.Request.PatchMode -> {

@@ -71,14 +71,14 @@ class ProxyDesign(
         links: Map<String, ProxyState>
     ) {
         adapter.updateAdapter(position, proxies, selectable, parent, links)
-
-        adapter.states[position].urlTesting = false
-
-        updateUrlTestButtonStatus()
     }
 
-    fun setPathLabel(index: Int, name: String, path: String?) {
-        binding.tabLayoutView.getTabAt(index)?.text = if (path == null) name else "$name · $path"
+    val currentPage: Int
+        get() = binding.pagesView.currentItem
+
+    fun finishUrlTest(position: Int) {
+        adapter.states[position].urlTesting = false
+        if (currentPage == position) updateUrlTestButtonStatus()
     }
 
     suspend fun requestRedrawVisible() {
@@ -138,6 +138,8 @@ class ProxyDesign(
 
                     override fun onPageSelected(position: Int) {
                         uiStore.proxyLastGroup = groupNames[position]
+                        requests.trySend(Request.Reload(position))
+                        updateUrlTestButtonStatus()
                     }
                 })
             }
@@ -156,6 +158,7 @@ class ProxyDesign(
     }
 
     fun requestUrlTesting() {
+        if (urlTesting) return
         urlTesting = true
 
         requests.trySend(Request.UrlTest(binding.pagesView.currentItem))
