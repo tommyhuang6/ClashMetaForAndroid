@@ -54,8 +54,8 @@ object Clash {
         Bridge.nativeNotifyDnsChanged(dns.toSet().joinToString(separator = ","))
     }
 
-    fun notifyNetworkChanged() {
-        if (BuildConfig.WITH_MPQUIC) Bridge.nativeNotifyNetworkChanged()
+    fun notifyNetworkChanged(available: Boolean = true) {
+        if (BuildConfig.WITH_MPQUIC) Bridge.nativeNotifyNetworkChanged(available)
     }
 
     fun notifyTimeZoneChanged(name: String, offset: Int) {

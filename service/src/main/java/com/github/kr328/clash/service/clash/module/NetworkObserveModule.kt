@@ -80,6 +80,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
 
         override fun onUnavailable() {
             Log.i("NetworkObserve onUnavailable")
+            underlayChanges?.trySend(Unit)
         }
     }
 
@@ -140,43 +141,81 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
 
     // Only consider networks from the existing NOT_VPN request. Do not
     // request cellular connectivity or bind the application to a network.
-    private fun readyUnderlay(): Network? {
+    private fun readyUnderlay(recovering: Boolean): Network? {
         val ready = networkInfos.entries.filter { (network, info) ->
             val caps = connectivity.getNetworkCapabilities(network) ?: return@filter false
             info.isAvailable() && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                (Build.VERSION.SDK_INT < 23 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) &&
+                (recovering || Build.VERSION.SDK_INT < 23 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) &&
                 connectivity.getLinkProperties(network)?.routes?.any { it.isDefaultRoute } == true
         }
         if (ready.isEmpty()) return null
         if (Build.VERSION.SDK_INT >= 23) {
-            val active = connectivity.activeNetwork ?: return null
+            val active = connectivity.activeNetwork
             if (ready.any { it.key == active }) return active
-            val caps = connectivity.getNetworkCapabilities(active) ?: return null
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+            if (!recovering) {
+                val caps = connectivity.getNetworkCapabilities(active ?: return null) ?: return null
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+            }
         }
         // When Android reports only the VPN, infer a candidate from the existing non-VPN list.
         // This is only a hint: the native core still validates the new path.
         return ready.minByOrNull { networkToInt(it) }?.key
     }
 
+    // A missing VALIDATED flag or a failed lookup is not evidence of an outage.
+    // Double-check the empty callback set (including startup) before pausing.
+    @Suppress("DEPRECATION")
+    private fun noUnderlay(): Boolean = connectivity.allNetworks.none { network ->
+        val caps = connectivity.getNetworkCapabilities(network) ?: return@none true
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+    } && networkInfos.isEmpty()
+
     private suspend fun observeUnderlay(changes: Channel<Unit>) {
         var previous: Network? = null
-        for (event in changes) {
-            delay(200) // Coalesce callback bursts and sample outside the connectivity callback.
-            // A disappearing network or a rejected query must not stop the VPN.
-            val current = runCatching { readyUnderlay() }.getOrNull() ?: continue
-            if (previous != null && current != previous) Clash.notifyNetworkChanged()
-            previous = current
+        var offline = false
+        try {
+            changes.trySend(Unit) // No onAvailable callback if started in airplane mode.
+            for (event in changes) {
+                // Don't delay a confirmed total loss behind the handover debounce.
+                if (networkInfos.isNotEmpty()) delay(200)
+                if (networkInfos.isEmpty()) {
+                    if (!offline && runCatching { noUnderlay() }.getOrDefault(false)) {
+                        offline = true
+                        Clash.notifyNetworkChanged(false)
+                    }
+                    continue
+                }
+                // A default route is enough to resume. Native path validation still
+                // gates handover if Android's own connectivity probe is blocked.
+                val current = runCatching { readyUnderlay(offline) }.getOrNull()
+                if (current == null) {
+                    // Route installation can trail the last callback. Only poll
+                    // while resuming and while a physical network exists.
+                    if (offline) {
+                        delay(800)
+                        changes.trySend(Unit)
+                    }
+                    continue
+                }
+                if (offline || (previous != null && current != previous)) Clash.notifyNetworkChanged()
+                offline = false
+                previous = current
+            }
+        } finally {
+            // The native core can outlive this service in the same process.
+            if (offline) Clash.notifyNetworkChanged()
         }
     }
 
     override suspend fun run() {
-        register()
+        val registered = register()
 
         try {
             coroutineScope {
-                underlayChanges?.let { launch { observeUnderlay(it) } }
+                if (registered) underlayChanges?.let { launch { observeUnderlay(it) } }
                 for (network in networks) enqueueEvent(network)
             }
         } finally {

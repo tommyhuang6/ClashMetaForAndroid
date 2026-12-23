@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo 94ad9f70200d4d041c93c34d157c444a810384bd
+fetch_mp mihomo 0d71172b943544a89a94d681b6c60fb131a0fe90
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -47,7 +47,7 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 
 只在现有 `type: fallback` 组内添加 `x-mpquic` 字典，填入原生 MP 参数（不含 `name`、`type`）。例如 `fallback-group: Auto` 指向自身，`relay-group` 指向第二个成员即链式优选，`path-mode: fallback`。保留原先的两个成员和测速设置。把专用 UDP 隧道列表放在字典的 `tunnels` 字段内，监听仅限回环地址，使用相同服务端。删除独立 MPQUIC 选项、旧 SOCKS 转接节点和仅该转接使用的顶层隧道；不要删除实际的手动链式节点。
 
-未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，原有健康检查和 URL-test 结果只用于选择路径。分组标签固定使用原名（例如 Auto），卡片沿用普通分组的选中项样式；健康检查选中项不代表已验证的传输路径。重复点选同一 Auto 不关闭现有连接。
+未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，首次握手顺序参考 Auto 最近的检测结果。会话建立后始终优先健康的直连路径，即使中转完成了首次握手。直连失效时由 QUIC 选择已验证的备用路径，直连恢复后回切；HTTP 204 的成功或失败不能直接改变主备角色。链式优选仍控制中转候选，沿用订阅的间隔、容差及手动选择。分组标签固定使用原名（例如 Auto），卡片沿用普通分组的选中项样式；健康检查选中项不代表已验证的传输路径。重复点选同一 Auto 不关闭现有连接。
 
 预先配置匹配的服务端和私有证书文件；缺少凭据时原生加载会失败。要恢复普通 Auto，删除该组的 `x-mpquic` 并重新加载，或使用不支持该功能的原版内核。手动选择独立代理不等于在同一会话里迁移。
 
@@ -58,6 +58,8 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 Alpha 使用此工作区时，在「设置 → Meta 特性 → 统一延迟」选择「不修改」可继承订阅。仅在 `unified-delay: true` 时，首个 HEAD 连同建连用于预热，复用同一连接的第二个 HEAD 才计入延迟。不能复用、第二次失败或未命中配置的预期状态码，均判本次测速失败，不回填首测。关闭时保持原先的单次请求。
 
 分组自动和手动健康检查的预热上限为 `max(6000ms, timeout)`，第二次单独使用原 `timeout`。冷启动失败可能需要更久才能判定。调用方主动取消或设置更短的总截止时间仍有效。此项不修改 MPQUIC 的路径故障判断。
+
+确认没有可用的物理网络时，暂停绑定组的主动探路和关联测速，避免因本机离线轮询中转。切换网络后丢弃旧网络未完成的测速结果，重新验证路径并刷新活跃组的健康检查。网络变化由 Android 异步通知，不能撤销通知前已入库的样本；长时间断网仍可能超过 QUIC 或应用自身的超时。
 
 ## 独立节点配置（可选替代方案）
 

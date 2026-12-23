@@ -5,4 +5,4 @@ package main
 import "C"
 
 //export notifyNetworkChanged
-func notifyNetworkChanged() {}
+func notifyNetworkChanged(available C.int) {}
