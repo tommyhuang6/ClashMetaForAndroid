@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo f3dfa51455e0a1dea190c2eeecc2f5b6b74ac79e
+fetch_mp mihomo 94ad9f70200d4d041c93c34d157c444a810384bd
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -50,6 +50,12 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，原有健康检查和 URL-test 结果只用于选择路径。Auto 卡片和标签显示通过验证的当前前台路径；无可用会话时显示“待连接”和拟选节点。代理页在前台每两秒读取一次该组，不额外测速。推荐线路未通过验证时，实际路径可能不同。重复点选同一 Auto 不关闭现有连接。
 
 预先配置匹配的服务端和私有证书文件；缺少凭据时原生加载会失败。要恢复普通 Auto，删除该组的 `x-mpquic` 并重新加载，或使用不支持该功能的原版内核。手动选择独立代理不等于在同一会话里迁移。
+
+## 统一延迟与健康检查
+
+Alpha 使用此工作区时，在「设置 → Meta 特性 → 统一延迟」选择「不修改」可继承订阅。仅在 `unified-delay: true` 时，首个 HEAD 连同建连用于预热，复用同一连接的第二个 HEAD 才计入延迟。不能复用、第二次失败或未命中配置的预期状态码，均判本次测速失败，不回填首测。关闭时保持原先的单次请求。
+
+分组自动和手动健康检查的预热上限为 `max(6000ms, timeout)`，第二次单独使用原 `timeout`。冷启动失败可能需要更久才能判定。调用方主动取消或设置更短的总截止时间仍有效。此项不修改 MPQUIC 的路径故障判断。
 
 ## 独立节点配置（可选替代方案）
 
