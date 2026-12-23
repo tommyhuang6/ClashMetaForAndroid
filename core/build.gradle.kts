@@ -32,6 +32,7 @@ golang {
 android {
     productFlavors {
         all {
+            buildConfigField("boolean", "WITH_MPQUIC", (mpQuic && name == "alpha").toString())
             externalNativeBuild {
                 cmake {
                     arguments("-DGO_SOURCE:STRING=${golangSource}")

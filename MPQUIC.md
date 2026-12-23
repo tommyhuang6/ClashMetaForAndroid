@@ -17,8 +17,8 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo 0f5ac198258701dc32a3fcb2b1c3d51b79c86b80
-fetch_mp mp-quic-go 63aed685d5e36b8c6d80704e4249b84a12b539f3
+fetch_mp mihomo 2486a382169d2d490eefb245611afc0f083a739e
+fetch_mp mp-quic-go a0d5a71cc8c2df8ffdda541f7fd54086a1982bad
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
 
@@ -48,3 +48,11 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 参见 `.mp-sources/mihomo/adapter/outbound/mpquic/README.md` 的**单内核**方式。实验版可在私有配置中声明 `type: mpquic`，无需本机 SOCKS 跳转；订阅中原有的 SOCKS5 测试节点不会被自动重写。将新节点只追加到原有手动选择组末尾，保留 Auto 和原先的默认项。双路径需指向同一实验服务端，指定的中转必须支持 UDP，不能经过原选择组造成回环。
 
 CA、客户端证书、私钥以及可选口令/面板令牌文件必须保存到实验版应用自身的 `files/clash/` 私有目录，配置使用相对路径。不要向公共订阅、仓库、APK 或日志写入私钥、口令和令牌。切回 Auto 后，新连接沿用原路由，不承诺将历史连接跨协议迁移。
+
+## 主备与底层网络切换（可选）
+
+仅在实验客户端的 `type: mpquic` 节点中添加 `path-mode: fallback`。直连可用时优先直连，已验证的中转留作备用；省略此项仍维持原先的聚合模式。Mihomo 自带的 `type: fallback` 代理组不变，不会迁移既有普通连接。
+
+推荐在独立的 MP 服务端启用 `-handover`，预留快速连续换网所需的路径编号。仅启用 MP 的 Alpha 构建监听底层网络变化，不请求启用蜂窝数据，不绑定全局网络，不重建 VPN。系统只报告 VPN 时，候选网络变化仅为提示，仍须由 QUIC 对新路径进行验证。备用路径不是第二张物理网卡，也不保证移动网络同时可用。
+
+验收应在相同会话和流上核对数据完整性、服务器观察到的地址变化和恢复用时，并测试不可用的新网络不会主动撤掉工作路径。命令行手动注入换网事件的测试不能替代 Android 系统自动回调测试。长时间断网、应用退出或上游会话失效仍可能中断业务。

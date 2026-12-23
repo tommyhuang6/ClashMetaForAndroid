@@ -5,11 +5,14 @@ import android.net.*
 import android.os.Build
 import androidx.core.content.getSystemService
 import com.github.kr328.clash.common.log.Log
+import com.github.kr328.clash.core.BuildConfig
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.service.util.asSocketAddressText
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -17,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 class NetworkObserveModule(service: Service) : Module<Network>(service) {
     private val connectivity = service.getSystemService<ConnectivityManager>()!!
     private val networks: Channel<Network> = Channel(Channel.UNLIMITED)
+    private val underlayChanges = if (BuildConfig.WITH_MPQUIC) Channel<Unit>(Channel.CONFLATED) else null
     private val request = NetworkRequest.Builder().apply {
         addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -42,6 +46,12 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         override fun onAvailable(network: Network) {
             Log.i("NetworkObserve onAvailable network=$network")
             networkInfos[network] = NetworkInfo()
+            underlayChanges?.trySend(Unit)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            // Validation can complete after the last link properties callback.
+            underlayChanges?.trySend(Unit)
         }
 
         override fun onLosing(network: Network, maxMsToLive: Int) {
@@ -117,6 +127,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
     }
 
     private fun notifyDnsChange() {
+        underlayChanges?.trySend(Unit)
         val dnsList = (networkInfos.asSequence().minByOrNull { networkToInt(it) }?.value?.dnsList
             ?: emptyList()).map { x -> x.asSocketAddressText(53) }
         val prevDnsList = curDnsList
@@ -127,21 +138,46 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         }
     }
 
+    // Only consider networks from the existing NOT_VPN request. Do not
+    // request cellular connectivity or bind the application to a network.
+    private fun readyUnderlay(): Network? {
+        val ready = networkInfos.entries.filter { (network, info) ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@filter false
+            info.isAvailable() && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (Build.VERSION.SDK_INT < 23 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) &&
+                connectivity.getLinkProperties(network)?.routes?.any { it.isDefaultRoute } == true
+        }
+        if (ready.isEmpty()) return null
+        if (Build.VERSION.SDK_INT >= 23) {
+            val active = connectivity.activeNetwork ?: return null
+            if (ready.any { it.key == active }) return active
+            val caps = connectivity.getNetworkCapabilities(active) ?: return null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+        }
+        // When Android reports only the VPN, infer a candidate from the existing non-VPN list.
+        // This is only a hint: the native core still validates the new path.
+        return ready.minByOrNull { networkToInt(it) }?.key
+    }
+
+    private suspend fun observeUnderlay(changes: Channel<Unit>) {
+        var previous: Network? = null
+        for (event in changes) {
+            delay(200) // Coalesce callback bursts and sample outside the connectivity callback.
+            // A disappearing network or a rejected query must not stop the VPN.
+            val current = runCatching { readyUnderlay() }.getOrNull() ?: continue
+            if (previous != null && current != previous) Clash.notifyNetworkChanged()
+            previous = current
+        }
+    }
+
     override suspend fun run() {
         register()
 
         try {
-            while (true) {
-                val quit = select {
-                    networks.onReceive {
-                        enqueueEvent(it)
-
-                        false
-                    }
-                }
-                if (quit) {
-                    return
-                }
+            coroutineScope {
+                underlayChanges?.let { launch { observeUnderlay(it) } }
+                for (network in networks) enqueueEvent(network)
             }
         } finally {
             withContext(NonCancellable) {
