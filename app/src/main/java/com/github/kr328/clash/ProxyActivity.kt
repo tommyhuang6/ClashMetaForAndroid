@@ -2,10 +2,13 @@ package com.github.kr328.clash
 
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
-import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.core.model.ProxyGroup
+import com.github.kr328.clash.design.R as DesignR
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.util.withClash
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -29,12 +32,44 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
         setContentDesign(design)
 
+        fun updatePath(index: Int, group: ProxyGroup) {
+            val path = group.mpquicPath?.ifEmpty {
+                getString(DesignR.string.proxy_path_pending, group.mpquicPreferred ?: group.now)
+            }
+            if (states[index].mpquicPath != path) {
+                states[index].mpquicPath = path
+                design.setPathLabel(index, names[index], path)
+            }
+        }
+
+        // Only observe bound fallbacks while this screen is visible. Do not
+        // enqueue Reload or URL tests: a running manual test owns its spinner.
+        var observer: Job? = null
+        fun observePaths() {
+            if (!activityStarted || observer?.isActive == true || states.none { it.mpquicPath != null }) return
+            observer = launch {
+                while (isActive && states.any { it.mpquicPath != null }) {
+                    delay(2000)
+                    for ((index, state) in states.withIndex()) {
+                        val previous = state.mpquicPath ?: continue
+                        val group = withClash { queryProxyGroup(names[index], uiStore.proxySort) }
+                        val changed = state.now != group.now
+                        state.now = group.now
+                        updatePath(index, group)
+                        if (changed || previous != state.mpquicPath) design.requestRedrawVisible()
+                    }
+                }
+            }
+        }
+
         design.requests.send(ProxyDesign.Request.ReloadAll)
 
         while (isActive) {
             select<Unit> {
                 events.onReceive {
                     when (it) {
+                        Event.ActivityStart -> observePaths()
+                        Event.ActivityStop -> observer?.cancel()
                         Event.ProfileLoaded -> {
                             val newNames = withClash {
                                 queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
@@ -44,6 +79,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 startActivity(ProxyActivity::class.intent)
 
                                 finish()
+                            } else if (com.github.kr328.clash.core.BuildConfig.WITH_MPQUIC) {
+                                design.requests.trySend(ProxyDesign.Request.ReloadAll)
                             }
                         }
                         else -> Unit
@@ -71,6 +108,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 val state = states[it.index]
 
                                 state.now = group.now
+                                updatePath(it.index, group)
+                                if (state.mpquicPath != null) observePaths()
 
                                 design.updateGroup(
                                     it.index,

@@ -34,6 +34,16 @@ type ProxyGroup struct {
 	Type    string   `json:"type"`
 	Now     string   `json:"now"`
 	Proxies []*Proxy `json:"proxies"`
+
+	// Keep Now as the direct member used for selection and highlighting.
+	MPQUICPath      *string `json:"mpquicPath,omitempty"`
+	MPQUICPreferred string  `json:"mpquicPreferred,omitempty"`
+}
+
+type mpquicFallback interface {
+	MPQUICEnabled() bool
+	MPQUICPath() string
+	MPQUICPreferred() string
 }
 
 type sortableProxyList struct {
@@ -124,15 +134,24 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 	default:
 	}
 
-	return &ProxyGroup{
+	result := &ProxyGroup{
 		Type:    g.Type().String(),
 		Now:     g.Now(),
 		Proxies: proxies,
 	}
+	if mp, ok := g.(mpquicFallback); ok && mp.MPQUICEnabled() {
+		path := mp.MPQUICPath()
+		result.MPQUICPath = &path
+		if path == "" {
+			result.MPQUICPreferred = mp.MPQUICPreferred()
+		}
+	}
+	return result
 }
 
 func PatchSelector(selector, name string) bool {
-	p := tunnel.Proxies()[selector]
+	proxies := tunnel.Proxies()
+	p := proxies[selector]
 
 	if p == nil {
 		log.Warnln("Patch selector `%s`: not found", selector)
@@ -154,13 +173,21 @@ func PatchSelector(selector, name string) bool {
 		return false
 	}
 
+	// Changing a path inside an MP session, or reselecting that same
+	// session, must not tear down its existing streams.
+	mp, _ := g.(mpquicFallback)
+	if target := proxies[name]; g.Type() == C.Selector && target != nil && target.Type() == C.Fallback && g.Now() == name {
+		mp, _ = target.Adapter().(mpquicFallback)
+	}
 	if err := s.Set(name); err != nil {
 		log.Warnln("Patch selector `%s`: %s", selector, err.Error())
 	}
 
 	log.Infoln("Patch selector %s -> %s", selector, name)
 
-	closeConnByGroup(selector)
+	if mp == nil || !mp.MPQUICEnabled() {
+		closeConnByGroup(selector)
+	}
 
 	return true
 }

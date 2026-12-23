@@ -77,6 +77,10 @@ class ProxyDesign(
         updateUrlTestButtonStatus()
     }
 
+    fun setPathLabel(index: Int, name: String, path: String?) {
+        binding.tabLayoutView.getTabAt(index)?.text = if (path == null) name else "$name · $path"
+    }
+
     suspend fun requestRedrawVisible() {
         withContext(Dispatchers.Main) {
             adapter.requestRedrawVisible()

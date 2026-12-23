@@ -1,6 +1,6 @@
 # 可选 MPQUIC 实验构建
 
-只在 `alpha` 变体并且明确传入 `-PwithMpquic=true` 时增加 `with_mpquic,with_mpbbr` 两个 Go 标签，启用专用工作区。不传参数、传 `false` 或构建 `meta` 时仍用原编译标签和原子模块，无需以下两个 fork。这里不改变配置、Auto 或健康检查。
+只在 `alpha` 变体并且明确传入 `-PwithMpquic=true` 时增加 `with_mpquic,with_mpbbr` 两个 Go 标签，启用专用工作区。不传参数、传 `false` 或构建 `meta` 时仍用原编译标签和原子模块，无需以下两个 fork。没有显式扩展的分组保持原有行为。
 
 ## 准备源码
 
@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo 41f1268655486e087df4fc6447ae6151ac95c6d8
+fetch_mp mihomo f3dfa51455e0a1dea190c2eeecc2f5b6b74ac79e
 fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -43,13 +43,21 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 
 安装前核对 arm64-v8a APK 的包名、签名和原生库。独立包名不能让同一 Android 用户同时使用两个 VPN。
 
-## 配置
+## 直接在 Auto 组中启用（推荐）
+
+只在现有 `type: fallback` 组内添加 `x-mpquic` 字典，填入原生 MP 参数（不含 `name`、`type`）。例如 `fallback-group: Auto` 指向自身，`relay-group` 指向第二个成员即链式优选，`path-mode: fallback`。保留原先的两个成员和测速设置。把专用 UDP 隧道列表放在字典的 `tunnels` 字段内，监听仅限回环地址，使用相同服务端。删除独立 MPQUIC 选项、旧 SOCKS 转接节点和仅该转接使用的顶层隧道；不要删除实际的手动链式节点。
+
+未启用 MP 的内核忽略该扩展。启用后的 Auto 通过私有会话处理 TCP 和 UDP，原有健康检查和 URL-test 结果只用于选择路径。Auto 卡片和标签显示通过验证的当前前台路径；无可用会话时显示“待连接”和拟选节点。代理页在前台每两秒读取一次该组，不额外测速。推荐线路未通过验证时，实际路径可能不同。重复点选同一 Auto 不关闭现有连接。
+
+预先配置匹配的服务端和私有证书文件；缺少凭据时原生加载会失败。要恢复普通 Auto，删除该组的 `x-mpquic` 并重新加载，或使用不支持该功能的原版内核。手动选择独立代理不等于在同一会话里迁移。
+
+## 独立节点配置（可选替代方案）
 
 参见 `.mp-sources/mihomo/adapter/outbound/mpquic/README.md` 的**单内核**方式。实验版可在私有配置中声明 `type: mpquic`，无需本机 SOCKS 跳转；没有显式扩展的 SOCKS5 节点不变。将新节点只追加到原有手动选择组末尾，保留 Auto 和原先的默认项。双路径需指向同一实验服务端，指定的中转必须支持 UDP，不能经过原选择组造成回环。
 
 CA、客户端证书、私钥以及可选口令/面板令牌文件必须保存到实验版应用自身的 `files/clash/` 私有目录，配置使用相对路径。不要向公共订阅、仓库、APK 或日志写入私钥、口令和令牌。切回 Auto 后，新连接沿用原路由，不承诺将历史连接跨协议迁移。
 
-## 一份订阅兼容新旧内核（可选）
+## 兼容旧版 SOCKS 入口（仅独立节点方案）
 
 保留一个顶层、指向回环地址的 SOCKS5 节点，并在该节点内加入 `x-mpquic` 字典。字典只放原生节点的参数（去掉 `name` 和 `type`），不要把凭据内容写入订阅。在新版私有目录预置所需证书、私钥和口令文件后才可加载含扩展的配置。没有原生支持的版本仍解析为 SOCKS5。MP 构建在解析时替换为同名原生节点，不合并外层 SOCKS 账号或拨号设置；扩展无效会拒绝加载，不静默回退。
 
