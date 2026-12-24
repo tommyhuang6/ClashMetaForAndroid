@@ -52,8 +52,6 @@ class ClashManager(private val context: Context) : IClashManager,
 
             if (it) {
                 SelectionDao().setSelected(Selection(current, group, name))
-            } else {
-                SelectionDao().removeSelected(current, group)
             }
         }
     }

@@ -108,7 +108,8 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 		return nil
 	}
 
-	proxies := convertProxies(g.Proxies(), uiSubtitlePattern, healthCheckURL(g))
+	members := g.Proxies()
+	proxies := convertProxies(members, uiSubtitlePattern, healthCheckURL(g))
 	// 	proxies := collectProviders(g.Providers(), uiSubtitlePattern)
 
 	switch sortMode {
@@ -144,6 +145,19 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 		result.MPQUICPath = &path
 		if path == "" {
 			result.MPQUICPreferred = mp.MPQUICPreferred()
+		}
+	} else if shared, ok := g.(interface{ SharesMPQUIC(string, string) bool }); ok {
+		// Only the owning fallback reports the validated path. The selector's
+		// Now field remains the requested member, including during validation.
+		for _, member := range members {
+			if member.Type() != C.Fallback || !shared.SharesMPQUIC(result.Now, member.Name()) {
+				continue
+			}
+			if owner, ok := member.Adapter().(mpquicFallback); ok && owner.MPQUICEnabled() {
+				path := owner.MPQUICPath()
+				result.MPQUICPath = &path
+				break
+			}
 		}
 	}
 	return result
@@ -185,6 +199,7 @@ func PatchSelector(selector, name string) bool {
 	}
 	if err := s.Set(name); err != nil {
 		log.Warnln("Patch selector `%s`: %s", selector, err.Error())
+		return false
 	}
 
 	log.Infoln("Patch selector %s -> %s", selector, name)

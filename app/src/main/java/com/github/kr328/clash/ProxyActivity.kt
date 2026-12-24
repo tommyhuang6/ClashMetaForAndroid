@@ -38,6 +38,17 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         val snapshots = arrayOfNulls<ProxyGroup>(names.size)
         val indices = names.withIndex().associate { it.value to it.index }
 
+        // The URL-test winner is a candidate, not proof that it carries the
+        // stream. Only borrow the path from an unambiguous owning fallback.
+        fun pathOwner(index: Int): Int? {
+            if (snapshots[index]?.type != "URLTest") return null
+            return snapshots.indices.singleOrNull { i ->
+                val group = snapshots[i]
+                group?.type == "Fallback" && group.mpquicPath != null &&
+                        group.proxies.any { it.isGroup && it.name == names[index] }
+            }
+        }
+
         suspend fun refresh(index: Int, force: Boolean = false) {
             locks[index].withLock {
                 val group = reloadLock.withPermit {
@@ -54,14 +65,22 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 ) {
                     design.updateGroup(index, group.proxies, group.type == "Selector", state, unorderedStates)
                     snapshots[index] = group.copy(proxies = group.proxies.toList())
-                } else if (changed) {
-                    design.requestRedrawVisible()
+                } else {
+                    if (previous.mpquicPath != group.mpquicPath) {
+                        snapshots[index] = group.copy(proxies = previous.proxies)
+                    }
+                    if (changed) design.requestRedrawVisible()
                 }
+                // A path can change while both the selection and delays stay
+                // identical. Never feed this label back into ProxyState.now.
+                val page = design.currentPage
+                design.showActivePath(snapshots[pathOwner(page) ?: page]?.mpquicPath)
             }
         }
 
         suspend fun refreshPage(index: Int) {
             refresh(index)
+            pathOwner(index)?.let { refresh(it) }
             // Keep the subtitles of linked automatic groups in step with their samples.
             snapshots[index]?.proxies?.forEach { proxy ->
                 if (proxy.isGroup && (proxy.type == "Fallback" || proxy.type == "URLTest")) {

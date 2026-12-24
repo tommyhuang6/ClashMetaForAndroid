@@ -3,6 +3,7 @@ package com.github.kr328.clash.service.clash.module
 import android.app.Service
 import android.net.*
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.getSystemService
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.core.BuildConfig
@@ -139,20 +140,36 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         }
     }
 
+    // A network handle can survive a source-address change. Ignore DNS,
+    // address order, link-local addresses and other non-routing metadata.
+    private data class Underlay(
+        val network: Network,
+        val iface: String?,
+        val addresses: Set<InetAddress>
+    )
+
     // Only consider networks from the existing NOT_VPN request. Do not
     // request cellular connectivity or bind the application to a network.
-    private fun readyUnderlay(recovering: Boolean, settling: Boolean): Network? {
-        val ready = networkInfos.entries.filter { (network, info) ->
-            val caps = connectivity.getNetworkCapabilities(network) ?: return@filter false
-            info.isAvailable() && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                (recovering || Build.VERSION.SDK_INT < 23 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) &&
-                connectivity.getLinkProperties(network)?.routes?.any { it.isDefaultRoute } == true
+    private fun readyUnderlay(recovering: Boolean, settling: Boolean): Underlay? {
+        val ready = networkInfos.entries.mapNotNull { entry ->
+            val (network, info) = entry
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!info.isAvailable() || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                (!recovering && Build.VERSION.SDK_INT >= 23 && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+            ) return@mapNotNull null
+            val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
+            if (link.routes.none { it.isDefaultRoute }) return@mapNotNull null
+            val addresses = link.linkAddresses.map { it.address }.filterNot {
+                it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress || it.isMulticastAddress
+            }.toSet()
+            if (addresses.isEmpty()) return@mapNotNull null
+            entry to Underlay(network, link.interfaceName, addresses)
         }
         if (ready.isEmpty()) return null
         if (Build.VERSION.SDK_INT >= 23) {
             val active = connectivity.activeNetwork
-            if (ready.any { it.key == active }) return active
+            ready.firstOrNull { it.first.key == active }?.let { return it.second }
             val caps = active?.let { connectivity.getNetworkCapabilities(it) }
             if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
                 // Wi-Fi may already be validated while protected sockets still
@@ -162,8 +179,8 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
                 if (wifi != cell) {
                     val transport = if (wifi) NetworkCapabilities.TRANSPORT_WIFI else NetworkCapabilities.TRANSPORT_CELLULAR
                     ready.firstOrNull {
-                        connectivity.getNetworkCapabilities(it.key)?.hasTransport(transport) == true
-                    }?.let { return it.key }
+                        connectivity.getNetworkCapabilities(it.first.key)?.hasTransport(transport) == true
+                    }?.let { return it.second }
                 }
                 // Give an ambiguous or stale VPN hint a short chance to settle.
                 if (settling && !recovering && (wifi != cell || ready.size > 1)) return null
@@ -173,7 +190,7 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         }
         // When Android reports only the VPN, infer a candidate from the existing non-VPN list.
         // This is only a hint: the native core still validates the new path.
-        return ready.minByOrNull { networkToInt(it) }?.key
+        return ready.minByOrNull { networkToInt(it.first) }?.second
     }
 
     // A missing VALIDATED flag or a failed lookup is not evidence of an outage.
@@ -201,28 +218,58 @@ class NetworkObserveModule(service: Service) : Module<Network>(service) {
         }.isSuccess
         val backoff = longArrayOf(40, 100, 250, 600)
         var retry = 0
-        var previous: Network? = null
+        var previous: Underlay? = null
+        var candidate: Underlay? = null
+        var settleUntil = 0L
+        var confirmAt = 0L
+        var nextAllowed = 0L
         var offline = false
         try {
             while (true) {
                 // Sample immediately, including at startup in airplane mode.
-                val current = runCatching { readyUnderlay(offline, retry < 2) }.getOrNull()
-                if (networkInfos.isEmpty()) {
-                    if (!offline && runCatching { noUnderlay() }.getOrDefault(false)) {
+                val now = SystemClock.elapsedRealtime()
+                // Bound ambiguous VPN hints by elapsed time, even when new
+                // callbacks keep interrupting the 40/100 ms backoff.
+                val settling = candidate == null && (settleUntil == 0L || now < settleUntil)
+                val current = runCatching { readyUnderlay(offline, settling) }.getOrNull()
+                if (current != null) settleUntil = 0L
+                if (current == null || networkInfos.isEmpty()) {
+                    if (settleUntil == 0L) settleUntil = now + 140L
+                    candidate = null
+                    if (!offline && networkInfos.isEmpty() && runCatching { noUnderlay() }.getOrDefault(false)) {
                         offline = true
                         Clash.notifyNetworkChanged(false)
                     }
-                } else if (current != null) {
-                    if (offline || (previous != null && current != previous)) Clash.notifyNetworkChanged()
-                    offline = false
+                } else if (offline || (previous != null && current != previous)) {
+                    // Sample a replacement twice, except on recovery from a
+                    // confirmed outage. Never restart the timer for the same
+                    // candidate: noisy capability callbacks must not starve it.
+                    if (candidate != current) {
+                        candidate = current
+                        confirmAt = maxOf(nextAllowed, if (offline) now else now + 40L)
+                    }
+                    if (now >= confirmAt) {
+                        Clash.notifyNetworkChanged()
+                        nextAllowed = now + 200L
+                        offline = false
+                        previous = current
+                        candidate = null
+                    }
+                } else {
                     previous = current
+                    candidate = null
                 }
 
-                // Route installation can trail the last callback. A new event
-                // interrupts any retry, including the low-rate recovery check.
-                val pending = if (offline) networkInfos.isNotEmpty() else current == null || networkInfos.size > 1
-                if (pending && (retry < backoff.size || offline)) {
-                    val wait = backoff.getOrElse(retry) { 2_000L }
+                // Routes and onLosing deadlines can settle after the last
+                // callback. Recheck unresolved states, not a stable pair of
+                // networks or a confirmed outage with no network to probe.
+                val wait = when {
+                    candidate != null -> maxOf(1L, confirmAt - now)
+                    current == null && (!offline || networkInfos.isNotEmpty()) -> backoff.getOrElse(retry) { 2_000L }
+                    networkInfos.size > 1 && retry < backoff.size -> backoff[retry]
+                    else -> null
+                }
+                if (wait != null) {
                     if (withTimeoutOrNull(wait) { changes.receive() } == null) {
                         if (retry < backoff.size) retry++
                         continue

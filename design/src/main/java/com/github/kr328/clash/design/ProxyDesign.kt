@@ -2,7 +2,11 @@ package com.github.kr328.clash.design
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.view.View
+import android.widget.TextView
 import android.widget.Toast
 import androidx.viewpager2.widget.ViewPager2
 import com.github.kr328.clash.core.model.Proxy
@@ -76,6 +80,25 @@ class ProxyDesign(
     val currentPage: Int
         get() = binding.pagesView.currentItem
 
+    private var activePath: String? = null
+    private val titleView by lazy {
+        requireNotNull(binding.activityBarLayout.findViewById<TextView>(R.id.activity_bar_title_view))
+    }
+    private val originalTitle by lazy { titleView.text }
+
+    // Null means ordinary routing, empty means no validated path yet.
+    fun showActivePath(path: String?) {
+        if (activePath == path) return
+        activePath = path
+        titleView.maxLines = if (path == null) 1 else 2
+        titleView.text = if (path == null) originalTitle else {
+            val label = path.ifBlank { "—" }
+            SpannableString("$originalTitle\nMPQUIC → $label").apply {
+                setSpan(RelativeSizeSpan(0.65f), originalTitle.length + 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+    }
+
     fun finishUrlTest(position: Int) {
         adapter.states[position].urlTesting = false
         if (currentPage == position) updateUrlTestButtonStatus()
@@ -137,6 +160,7 @@ class ProxyDesign(
                     }
 
                     override fun onPageSelected(position: Int) {
+                        showActivePath(null)
                         uiStore.proxyLastGroup = groupNames[position]
                         requests.trySend(Request.Reload(position))
                         updateUrlTestButtonStatus()
