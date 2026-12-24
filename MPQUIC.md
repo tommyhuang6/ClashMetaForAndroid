@@ -17,8 +17,8 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo f72ce0bef78e34e263a059c3fd905b74e13187ef
-fetch_mp mp-quic-go b7be07d965a2538ce023e49773f65d45951d41a2
+fetch_mp mihomo 485d66a7f989f1c35adab06b75f4fbee25340c00
+fetch_mp mp-quic-go 43d19bfea0498a1aa1499bc0cec0b044d485c292
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
 
