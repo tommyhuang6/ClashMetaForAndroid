@@ -17,7 +17,7 @@ fetch_mp() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     test "$(git -C "$dir" rev-parse HEAD)" = "$2"
 }
-fetch_mp mihomo 785a3eeb6f0ff885a679d85d5aae81c727f2e3f9
+fetch_mp mihomo e6e3a6d54d866f356bdf1770ba9279c4632cd107
 fetch_mp mp-quic-go 1a8c3a9800db2c38543e0834cdfb25502436f75b
 cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certificates.crt
 ```
@@ -54,6 +54,8 @@ cp /etc/ssl/certs/ca-certificates.crt .mp-sources/mihomo/component/ca/ca-certifi
 ### 可选：上层选择组共享会话
 
 在 Auto 的同一个 `x-mpquic` 字典内添加 `selector-group: Oracle`（填写包含 Auto 的 select 组名）。选择 Auto 恢复自动选路（默认直连优先），点直连优先用直连，点链式优选跟随其结果，点具体候选则优先验证对应路径。还可用 `manual-tunnels` 增加一条仅手选的路径，格式同 `tunnels`，其代理必须是该选择组支持 UDP 的单节点，目标必须是同一 MP 服务。原有的自动候选列表不变。省略这两个键即恢复仅 Auto 使用私有会话的方式。
+
+手动选择链式优选时，若测速第一名尚未通过路径验证，先用同组已验证且可用的中转，待第一名验证通过后再切换。点选具体节点不做这种替代；冷启动时若没有可用中转，仍需等待路径验证。
 
 在已映射成员间切换不会按组关闭现有连接；新路径验证失败时保留可用路径，选中项不一定是当前实际路径。代理页标题下方的 MPQUIC 路径来自已验证会话，横线表示当前无可报告的路径；卡片仍高亮用户的选择。其他分组、未映射的独立节点和普通内核保持原有切换方式。已有普通协议连接、应用重启和配置重载不属于会话迁移。
 
